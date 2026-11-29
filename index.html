@@ -20383,5 +20383,441 @@
         if (typeof currentView !== 'undefined' && currentView === 'timesheet') start();
     })();
     </script>
+<!-- AI Orb: live WebGL plasma sphere rendered inside the Commuter AI floating button -->
+<style>
+    #commuterFab.commuter-fab.has-orb {
+        background: transparent !important;
+        border: none !important;
+        backdrop-filter: none !important;
+        -webkit-backdrop-filter: none !important;
+        box-shadow: 0 10px 28px rgba(60, 70, 220, 0.35), 0 4px 14px rgba(170, 60, 220, 0.22) !important;
+        font-size: 0 !important;
+        overflow: visible;
+    }
+    #commuterFab.commuter-fab.has-orb:hover { box-shadow: 0 12px 34px rgba(70, 90, 255, 0.48), 0 4px 18px rgba(200, 70, 230, 0.3) !important; }
+    #commuterFab .ai-orb-canvas {
+        position: absolute; top: -12px; left: -12px;
+        width: calc(100% + 24px); height: calc(100% + 24px);
+        pointer-events: none; display: block;
+    }
+</style>
+<script>
+(() => {
+    "use strict";
+    const fab = document.getElementById('commuterFab');
+    if (!fab) return;
+
+    // ---------------------------------------------------------------------
+    // Shaders: 3D domain-warped fluid plasma sphere (transparent background)
+    // ---------------------------------------------------------------------
+    const VS = `
+        attribute vec2 aPosition;
+        varying vec2 vUv;
+        void main() { vUv = aPosition * 0.5 + 0.5; gl_Position = vec4(aPosition, 0.0, 1.0); }
+    `;
+    const FS = `
+        precision highp float;
+        varying vec2 vUv;
+        uniform vec2  uResolution;
+        uniform float uTime;
+        uniform float uWallTime;
+        uniform vec2  uMouse;
+        uniform float uAudio;
+        uniform vec4  uWeights;
+        uniform float uRippleTime;
+        uniform vec2  uRipplePos;
+        uniform float uBaseRadius;
+
+        vec4 permute(vec4 x) { return mod(((x * 34.0) + 1.0) * x, 289.0); }
+        vec4 taylorInvSqrt(vec4 r) { return 1.79284291400159 - 0.85373472095314 * r; }
+        float snoise(vec3 v) {
+            const vec2 C = vec2(1.0 / 6.0, 1.0 / 3.0);
+            const vec4 D = vec4(0.0, 0.5, 1.0, 2.0);
+            vec3 i  = floor(v + dot(v, C.yyy));
+            vec3 x0 = v - i + dot(i, C.xxx);
+            vec3 g = step(x0.yzx, x0.xyz);
+            vec3 l = 1.0 - g;
+            vec3 i1 = min(g.xyz, l.zxy);
+            vec3 i2 = max(g.xyz, l.zxy);
+            vec3 x1 = x0 - i1 + C.xxx;
+            vec3 x2 = x0 - i2 + C.yyy;
+            vec3 x3 = x0 - D.yyy;
+            i = mod(i, 289.0);
+            vec4 p = permute(permute(permute(
+                      i.z + vec4(0.0, i1.z, i2.z, 1.0))
+                    + i.y + vec4(0.0, i1.y, i2.y, 1.0))
+                    + i.x + vec4(0.0, i1.x, i2.x, 1.0));
+            float n_ = 1.0 / 7.0;
+            vec3 ns = n_ * D.wyz - D.xzx;
+            vec4 j = p - 49.0 * floor(p * ns.z * ns.z);
+            vec4 x_ = floor(j * ns.z);
+            vec4 y_ = floor(j - 7.0 * x_);
+            vec4 x = x_ * ns.x + ns.yyyy;
+            vec4 y = y_ * ns.x + ns.yyyy;
+            vec4 h = 1.0 - abs(x) - abs(y);
+            vec4 b0 = vec4(x.xy, y.xy);
+            vec4 b1 = vec4(x.zw, y.zw);
+            vec4 s0 = floor(b0) * 2.0 + 1.0;
+            vec4 s1 = floor(b1) * 2.0 + 1.0;
+            vec4 sh = -step(h, vec4(0.0));
+            vec4 a0 = b0.xzyw + s0.xzyw * sh.xxyy;
+            vec4 a1 = b1.xzyw + s1.xzyw * sh.zzww;
+            vec3 p0 = vec3(a0.xy, h.x);
+            vec3 p1 = vec3(a0.zw, h.y);
+            vec3 p2 = vec3(a1.xy, h.z);
+            vec3 p3 = vec3(a1.zw, h.w);
+            vec4 norm = taylorInvSqrt(vec4(dot(p0, p0), dot(p1, p1), dot(p2, p2), dot(p3, p3)));
+            p0 *= norm.x; p1 *= norm.y; p2 *= norm.z; p3 *= norm.w;
+            vec4 m = max(0.6 - vec4(dot(x0, x0), dot(x1, x1), dot(x2, x2), dot(x3, x3)), 0.0);
+            m = m * m;
+            return 42.0 * dot(m * m, vec4(dot(p0, x0), dot(p1, x1), dot(p2, x2), dot(p3, x3)));
+        }
+        float fbm(vec3 p) {
+            float val = 0.0, amp = 0.54, freq = 1.0;
+            for (int i = 0; i < 3; i++) {
+                val += amp * snoise(p * freq);
+                p = p.yzx * 1.12 + vec3(1.7, -2.3, 0.9);
+                freq *= 1.92; amp *= 0.48;
+            }
+            return val;
+        }
+        mat2 rot2(float a) { float s = sin(a), c = cos(a); return mat2(c, -s, s, c); }
+
+        void main() {
+            vec2 fragCoord = vUv * uResolution;
+            float minDim = min(uResolution.x, uResolution.y);
+            vec2 uv = (fragCoord - 0.5 * uResolution) / minDim;
+
+            float wListening = uWeights.y;
+            float wThinking  = uWeights.z;
+            float wSpeaking  = uWeights.w;
+
+            float idleBreath   = sin(uWallTime * 1.15) * 0.006;
+            float listenExpand = wListening * (0.008 + uAudio * 0.018);
+            float thinkPulse   = wThinking * (sin(uWallTime * 3.4) * 0.008);
+            float speakWave    = wSpeaking * (uAudio * 0.018 + sin(uWallTime * 6.0) * 0.004);
+            float radius = uBaseRadius + idleBreath + listenExpand + thinkPulse + speakWave;
+
+            float angle = atan(uv.y, uv.x);
+            float audioWobble = (wListening * uAudio * 0.006 + wSpeaking * uAudio * 0.008) * sin(angle * 3.0 + uWallTime * 4.5);
+            float r = length(uv) / (radius + audioWobble);
+
+            // Soft outer halo (additive glow, premultiplied alpha)
+            float outerDist = max(r - 1.0, 0.0);
+            float haloFalloff = exp(-outerDist * 9.0) * 0.30 + exp(-outerDist * 26.0) * 0.28;
+            vec2 dir = normalize(uv + vec2(1e-5));
+            vec3 haloColor = mix(vec3(0.55, 0.72, 1.0), vec3(0.68, 0.32, 0.92), smoothstep(-0.65, 0.65, dir.x - dir.y * 0.35));
+            float haloBoost = 1.0 + uAudio * 0.55 + wThinking * 0.35;
+            vec3 bg = haloColor * haloFalloff * haloBoost * smoothstep(1.45, 0.98, r);
+
+            float aa = 1.6 / (minDim * radius);
+            float sphereMask = 1.0 - smoothstep(1.0 - aa, 1.0 + aa, r);
+            if (sphereMask <= 0.001) {
+                float a = clamp(max(bg.r, max(bg.g, bg.b)), 0.0, 1.0);
+                gl_FragColor = vec4(bg, a);
+                return;
+            }
+
+            vec2 p = uv / max(radius + audioWobble, 0.001);
+            float r2 = dot(p, p);
+            float z = sqrt(max(1.0 - min(r2, 1.0), 0.0));
+            vec3 N = normalize(vec3(p, z));
+
+            float ripDist = length(p - uRipplePos);
+            float ripWave = sin(ripDist * 15.0 - uRippleTime * 8.5) * exp(-ripDist * 2.4) * exp(-uRippleTime * 2.1) * smoothstep(0.0, 0.08, uRippleTime);
+            float speakRipple = wSpeaking * uAudio * 0.075 * sin(length(p) * 11.0 - uWallTime * 7.5);
+            vec3 Ndist = normalize(N + vec3(p * (ripWave * 0.22 + speakRipple), 0.0));
+
+            vec3 P3 = Ndist;
+            P3.xz = rot2(-uMouse.x * 0.42) * P3.xz;
+            P3.yz = rot2(uMouse.y * 0.42) * P3.yz;
+
+            vec3 V = vec3(0.0, 0.0, 1.0);
+            vec3 refractP = P3 * (1.0 - 0.14 * (1.0 - N.z));
+
+            float t = uTime;
+            vec3 flowOffset = vec3(uMouse.x * 0.32, uMouse.y * 0.32, 0.0);
+            float vortexTwist = 0.55 + wThinking * 1.15 + uAudio * 0.45;
+            vec3 swirlP = refractP + flowOffset;
+            swirlP.xy = rot2(vortexTwist * (0.65 - length(swirlP.xy)) + sin(t * 0.35) * 0.22) * swirlP.xy;
+
+            vec3 q;
+            q.x = fbm(swirlP * 1.35 + vec3(0.0, t * 0.22, t * 0.14));
+            q.y = fbm(swirlP * 1.35 + vec3(4.2, -t * 0.19, 1.7));
+            q.z = fbm(swirlP * 1.35 + vec3(-2.6, 3.1, t * 0.21));
+
+            float warpStrength = 0.72 + wThinking * 0.35 + uAudio * 0.28 + abs(ripWave) * 0.3;
+            vec3 wCoord = swirlP * 1.45 + q * warpStrength;
+            float f1 = fbm(wCoord + vec3(t * 0.15, -t * 0.12, t * 0.1));
+            float f2 = fbm(wCoord * 1.45 - q * 0.55 + vec3(-t * 0.18, t * 0.14, 2.4));
+
+            vec3 colNearBlack = vec3(0.015, 0.012, 0.095);
+            vec3 colRoyalBlue = vec3(0.06,  0.07,  0.58);
+            vec3 colCobalt    = vec3(0.16,  0.24,  0.86);
+            vec3 colSkyCloud  = vec3(0.64,  0.77,  1.00);
+            vec3 colIcyWhite  = vec3(0.90,  0.94,  1.00);
+            vec3 colLavender  = vec3(0.66,  0.50,  0.98);
+            vec3 colViolet    = vec3(0.45,  0.14,  0.82);
+            vec3 colMagenta   = vec3(0.86,  0.26,  0.82);
+
+            vec2 drift = vec2(sin(t * 0.45) * 0.08, cos(t * 0.38) * 0.08);
+            vec2 pos = P3.xy + q.xy * 0.34 + drift;
+
+            float upperRightField = smoothstep(-0.48, 0.68, pos.x * 0.85 + pos.y * 0.72 + f1 * 0.58);
+            vec3 color = mix(colCobalt, colSkyCloud, upperRightField);
+            float brightCloud = smoothstep(0.18, 0.88, pos.x * 0.65 + pos.y * 0.52 + f1 * 0.78 - f2 * 0.25);
+            color = mix(color, colIcyWhite, brightCloud * 0.85);
+            float topLavender = smoothstep(-0.1, 0.75, pos.y * 0.85 - abs(pos.x) * 0.35 + f2 * 0.65);
+            color = mix(color, colLavender, topLavender * 0.38);
+
+            vec2 vortexCenter = vec2(-0.32, -0.14) + vec2(q.x, q.y) * 0.16;
+            float vortexDist = length((pos - vortexCenter) * vec2(1.08, 0.84));
+            float darkFold = smoothstep(0.74, 0.12, vortexDist + f1 * 0.26);
+            float deepCore = smoothstep(0.52, 0.04, vortexDist + f2 * 0.22);
+            color = mix(color, colRoyalBlue, darkFold * 0.94);
+            color = mix(color, colNearBlack, deepCore * 0.88);
+
+            vec2 innerPocket = vec2(-0.34, -0.02) + vec2(q.y, -q.x) * 0.12;
+            float innerGlow = exp(-dot(pos - innerPocket, pos - innerPocket) * 7.8) * (0.55 + 0.45 * f2);
+            color += mix(colViolet, colMagenta, 0.45) * innerGlow * 0.68;
+
+            vec2 pinkCenter = vec2(0.42, -0.44) + vec2(q.x, q.y) * 0.18;
+            float pinkDist = length((pos - pinkCenter) * vec2(0.88, 1.05));
+            float pinkPlume = smoothstep(0.82, 0.10, pinkDist - f2 * 0.30);
+            float hotPinkCore = smoothstep(0.46, 0.02, pinkDist - f1 * 0.24);
+            color = mix(color, colViolet, pinkPlume * 0.65);
+            color = mix(color, colMagenta, hotPinkCore * 0.78);
+
+            float midRightGlow = smoothstep(-0.15, 0.78, pos.x * 0.9 - pos.y * 0.25 + f2 * 0.42);
+            color = mix(color, mix(colLavender, colMagenta, 0.42), midRightGlow * 0.34);
+
+            if (wThinking > 0.005) {
+                float vein = 1.0 - abs(snoise(wCoord * 2.8 + vec3(0.0, t * 0.9, -t * 0.7)));
+                vein = pow(clamp(vein, 0.0, 1.0), 4.2);
+                vec3 shimmerCol = mix(vec3(0.32, 0.86, 1.0), vec3(0.78, 0.42, 1.0), 0.5 + 0.5 * sin(uWallTime * 2.8 + f1 * 4.0));
+                color += shimmerCol * vein * wThinking * 0.55;
+                color *= mix(1.0, 0.94, wThinking * deepCore);
+            }
+            if (wListening > 0.005) {
+                float listenGlow = (0.18 + uAudio * 0.85) * (0.45 + 0.55 * N.z);
+                color += vec3(0.28, 0.62, 1.0) * listenGlow * wListening * 0.28;
+            }
+            if (wSpeaking > 0.005) {
+                float waveBand = 0.5 + 0.5 * sin(length(p) * 9.0 - uWallTime * 8.0 + f1 * 2.2);
+                vec3 speakTint = mix(vec3(0.65, 0.75, 1.0), vec3(0.95, 0.45, 0.88), waveBand);
+                color += speakTint * (0.12 + uAudio * 0.52) * waveBand * wSpeaking * 0.38;
+            }
+            color += vec3(0.68, 0.82, 1.0) * max(ripWave, 0.0) * 0.42;
+
+            float ndotv = clamp(N.z, 0.0, 1.0);
+            float fresnelSoft  = pow(1.0 - ndotv, 2.25);
+            float fresnelSharp = pow(1.0 - ndotv, 4.4);
+            color *= 0.78 + 0.26 * pow(ndotv, 0.65);
+
+            vec2 lightTilt = uMouse * 0.25;
+            float leftEdgeMask = smoothstep(0.22, -0.82, N.x - lightTilt.x) * smoothstep(-0.92, 0.35, N.y + 0.28);
+            color += vec3(0.86, 0.93, 1.0) * (fresnelSharp * 1.15 + fresnelSoft * 0.42) * leftEdgeMask;
+            float topEdgeMask = smoothstep(-0.15, 0.88, N.y - lightTilt.y);
+            color += vec3(0.55, 0.78, 0.98) * fresnelSoft * 0.36 * topEdgeMask;
+            float brEdgeMask = smoothstep(-0.22, 0.78, N.x - N.y * 0.75 + lightTilt.x);
+            vec3 brRimCol = mix(vec3(0.68, 0.38, 0.98), vec3(0.96, 0.44, 0.86), 0.55);
+            color += brRimCol * (fresnelSoft * 0.62 + fresnelSharp * 0.45) * brEdgeMask;
+
+            vec3 L1 = normalize(vec3(-0.62 + lightTilt.x, 0.42 + lightTilt.y, 0.66));
+            float spec1 = pow(max(dot(Ndist, normalize(L1 + V)), 0.0), 26.0);
+            vec3 L2 = normalize(vec3(0.55 + lightTilt.x, 0.52 + lightTilt.y, 0.65));
+            float spec2 = pow(max(dot(Ndist, normalize(L2 + V)), 0.0), 18.0);
+            color += vec3(0.86, 0.93, 1.0) * spec1 * 0.20;
+            color += vec3(0.82, 0.88, 1.0) * spec2 * 0.16;
+            color += mix(vec3(0.55, 0.82, 1.0), vec3(0.88, 0.48, 0.98), 0.5 + 0.5 * N.x) * fresnelSharp * uAudio * 0.45;
+
+            color = color / (1.0 + color * 0.24);
+            color = pow(max(color, 0.0), vec3(0.96));
+
+            float haloA = clamp(max(bg.r, max(bg.g, bg.b)), 0.0, 1.0);
+            vec3 outCol = mix(bg, color, sphereMask);
+            float outA = mix(haloA, 1.0, sphereMask);
+            gl_FragColor = vec4(outCol, outA);
+        }
+    `;
+
+    // ---------------------------------------------------------------------
+    // WebGL setup (on failure the original emoji button stays as-is)
+    // ---------------------------------------------------------------------
+    const canvas = document.createElement('canvas');
+    canvas.className = 'ai-orb-canvas';
+    canvas.setAttribute('aria-hidden', 'true');
+
+    let gl = null, prog = null, U = {};
+    function compile(type, src) {
+        const s = gl.createShader(type);
+        gl.shaderSource(s, src);
+        gl.compileShader(s);
+        if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+        return s;
+    }
+    try {
+        gl = canvas.getContext('webgl', { alpha: true, premultipliedAlpha: true, antialias: true, depth: false })
+          || canvas.getContext('experimental-webgl', { alpha: true, premultipliedAlpha: true });
+        if (!gl) return;
+        prog = gl.createProgram();
+        gl.attachShader(prog, compile(gl.VERTEX_SHADER, VS));
+        gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, FS));
+        gl.linkProgram(prog);
+        if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
+        gl.useProgram(prog);
+        const buf = gl.createBuffer();
+        gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, -1, 1, 1, -1, 1, 1]), gl.STATIC_DRAW);
+        const loc = gl.getAttribLocation(prog, 'aPosition');
+        gl.enableVertexAttribArray(loc);
+        gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+        ['uResolution', 'uTime', 'uWallTime', 'uMouse', 'uAudio', 'uWeights', 'uRippleTime', 'uRipplePos', 'uBaseRadius']
+            .forEach((n) => { U[n] = gl.getUniformLocation(prog, n); });
+        gl.clearColor(0, 0, 0, 0);
+    } catch (err) {
+        console.warn('AI orb unavailable, keeping emoji button:', err);
+        return;
+    }
+
+    fab.classList.add('has-orb');
+    fab.appendChild(canvas);
+
+    // ---------------------------------------------------------------------
+    // State: idle (closed) · listening (panel open) · thinking (awaiting
+    // reply) · speaking (briefly after a reply arrives)
+    // ---------------------------------------------------------------------
+    const STATE_INDEX = { idle: 0, listening: 1, thinking: 2, speaking: 3 };
+    const orb = {
+        state: 'idle', weights: [1, 0, 0, 0],
+        mouseTarget: { x: 0, y: 0 }, mouse: { x: 0, y: 0 },
+        audio: 0, fluidTime: 0, rippleTime: 10, ripplePos: { x: 0, y: 0 },
+        speakUntil: 0
+    };
+
+    const panel = document.getElementById('commuterAiPanel');
+    const messages = document.getElementById('commuterAiMessages');
+
+    function computeState(now) {
+        if (messages && messages.querySelector('.commuter-ai-typing')) return 'thinking';
+        if (now < orb.speakUntil) return 'speaking';
+        if (panel && panel.classList.contains('open')) return 'listening';
+        return 'idle';
+    }
+
+    if (messages && 'MutationObserver' in window) {
+        new MutationObserver((records) => {
+            for (const rec of records) {
+                for (const node of rec.addedNodes) {
+                    if (node.nodeType === 1 && node.classList.contains('commuter-ai-msg') && node.classList.contains('bot')) {
+                        orb.speakUntil = performance.now() * 0.001 + 2.6;
+                    }
+                }
+            }
+        }).observe(messages, { childList: true });
+    }
+
+    fab.addEventListener('pointerdown', (e) => {
+        const rect = fab.getBoundingClientRect();
+        const r = rect.width * 0.5 || 1;
+        orb.rippleTime = 0;
+        orb.ripplePos = {
+            x: Math.max(-0.85, Math.min(0.85, (e.clientX - rect.left - r) / r)),
+            y: Math.max(-0.85, Math.min(0.85, -(e.clientY - rect.top - r) / r))
+        };
+    });
+
+    // Subtle parallax tilt toward the pointer
+    window.addEventListener('pointermove', (e) => {
+        const rect = fab.getBoundingClientRect();
+        if (!rect.width) return;
+        const cx = rect.left + rect.width / 2, cy = rect.top + rect.height / 2;
+        const reach = 260;
+        orb.mouseTarget.x = Math.max(-1, Math.min(1, (e.clientX - cx) / reach)) * 0.7;
+        orb.mouseTarget.y = Math.max(-1, Math.min(1, -(e.clientY - cy) / reach)) * 0.7;
+    }, { passive: true });
+    document.addEventListener('pointerleave', () => { orb.mouseTarget.x = 0; orb.mouseTarget.y = 0; });
+
+    function simulatedAudio(state, t) {
+        if (state === 'listening') {
+            const phrase = Math.max(0, Math.sin(t * 1.45) * 0.55 + 0.45);
+            const syl = 0.5 + 0.28 * Math.sin(t * 5.8) + 0.16 * Math.sin(t * 9.3 + 1.1) + 0.12 * Math.cos(t * 13.1);
+            return Math.max(0.04, Math.min(0.6, phrase * syl * 0.55));
+        }
+        if (state === 'speaking') {
+            const cadence = 0.55 + 0.45 * Math.sin(t * 2.6 + Math.sin(t * 0.9));
+            const formant = 0.52 + 0.26 * Math.sin(t * 7.2) + 0.22 * Math.sin(t * 11.4 + 0.6);
+            return Math.max(0.1, Math.min(0.95, cadence * formant * 0.92));
+        }
+        return 0;
+    }
+
+    function resize() {
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const w = Math.max(1, Math.round(canvas.clientWidth * dpr));
+        const h = Math.max(1, Math.round(canvas.clientHeight * dpr));
+        if (canvas.width !== w || canvas.height !== h) {
+            canvas.width = w; canvas.height = h;
+            gl.viewport(0, 0, w, h);
+        }
+    }
+
+    const reduceMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)');
+    let last = 0;
+
+    function frame(ts) {
+        requestAnimationFrame(frame);
+        // Skip work while the tab is hidden or the button is hidden
+        if (document.hidden || !fab.getClientRects().length) { last = 0; return; }
+
+        const now = ts * 0.001;
+        const dt = last ? Math.min(0.05, now - last) : 0.016;
+        last = now;
+        const slow = reduceMotion && reduceMotion.matches ? 0.25 : 1;
+
+        orb.state = computeState(now);
+        const target = STATE_INDEX[orb.state];
+        const blend = 1 - Math.exp(-dt * 4.2);
+        for (let i = 0; i < 4; i++) orb.weights[i] += ((i === target ? 1 : 0) - orb.weights[i]) * blend;
+
+        const ml = 1 - Math.exp(-dt * 6.5);
+        orb.mouse.x += (orb.mouseTarget.x - orb.mouse.x) * ml;
+        orb.mouse.y += (orb.mouseTarget.y - orb.mouse.y) * ml;
+
+        const raw = simulatedAudio(orb.state, now) * slow;
+        const al = raw > orb.audio ? 1 - Math.exp(-dt * 16) : 1 - Math.exp(-dt * 7.5);
+        orb.audio += (raw - orb.audio) * al;
+
+        const w = orb.weights;
+        const speed = w[0] * 0.42 + w[1] * (0.58 + orb.audio * 0.65) + w[2] * 1.48 + w[3] * (0.85 + orb.audio * 0.85);
+        orb.fluidTime += dt * speed * slow;
+        if (orb.rippleTime < 8) orb.rippleTime += dt;
+
+        resize();
+        // Orb fills the button; canvas extends 12px past each edge for the halo
+        const baseRadius = (fab.offsetWidth * 0.5) / (canvas.clientWidth || fab.offsetWidth + 24);
+
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        gl.uniform2f(U.uResolution, canvas.width, canvas.height);
+        gl.uniform1f(U.uTime, orb.fluidTime);
+        gl.uniform1f(U.uWallTime, now * slow);
+        gl.uniform2f(U.uMouse, orb.mouse.x, orb.mouse.y);
+        gl.uniform1f(U.uAudio, orb.audio);
+        gl.uniform4f(U.uWeights, w[0], w[1], w[2], w[3]);
+        gl.uniform1f(U.uRippleTime, orb.rippleTime);
+        gl.uniform2f(U.uRipplePos, orb.ripplePos.x, orb.ripplePos.y);
+        gl.uniform1f(U.uBaseRadius, baseRadius * 0.97);
+        gl.drawArrays(gl.TRIANGLES, 0, 6);
+    }
+
+    canvas.addEventListener('webglcontextlost', (e) => {
+        e.preventDefault();
+        fab.classList.remove('has-orb');
+        canvas.remove();
+    });
+
+    requestAnimationFrame(frame);
+})();
+</script>
 </body>
 </html>
