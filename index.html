@@ -6598,6 +6598,7 @@
         }
         if (viewName === 'manager') renderManager();
         if (viewName === 'timesheet') { _tsUserMode = 'week'; renderTimesheet(); }
+        if (window.clTimesheetSnow) { if (viewName === 'timesheet') window.clTimesheetSnow.start(); else window.clTimesheetSnow.stop(); }
     }
 
     let searchQuery = '';
@@ -20263,5 +20264,119 @@
         if (el) applyDataStyle(el, el.dataset.normalStyle);
     });
 </script>
+    <!-- Christmas snowfall on the Timesheet screen: snowflakes and snowmen drifting down.
+         Shows from Nov 15 through Dec 31 (see SNOW_SEASON), for 20 seconds each time the
+         Timesheet tab is opened. Sits above the page but under pop-ups and toasts, and never blocks taps. -->
+    <canvas id="tsSnowLayer" aria-hidden="true" style="position:fixed;inset:0;width:100%;height:100%;z-index:900;pointer-events:none;display:none;"></canvas>
+    <script>
+    (function () {
+        // Season window (month is 0-based: 10 = Nov, 11 = Dec)
+        const SNOW_SEASON = { start: [10, 15], end: [11, 31] };
+        const SNOW_DURATION = 20, SNOW_FADE = 1.5;
+        const canvas = document.getElementById('tsSnowLayer');
+        const ctx = canvas.getContext('2d');
+        let W = 0, H = 0, dpr = 1, flakes = [];
+        let last = 0, t = 0, elapsed = 0, running = false, active = false, rafId = 0;
+        const rand = (a, b) => a + Math.random() * (b - a);
+
+        function inSeason() {
+            const now = new Date();
+            const md = now.getMonth() * 100 + now.getDate();
+            return md >= SNOW_SEASON.start[0] * 100 + SNOW_SEASON.start[1]
+                && md <= SNOW_SEASON.end[0] * 100 + SNOW_SEASON.end[1];
+        }
+
+        function makeFlake(startAnywhere) {
+            const r = Math.random();
+            // ~8% snowmen, ~37% snowflake glyphs, the rest soft snow dots
+            const kind = r < 0.08 ? 'snowman' : r < 0.45 ? 'glyph' : 'dot';
+            const size = kind === 'snowman' ? rand(20, 30) : kind === 'glyph' ? rand(11, 20) : rand(1.5, 3.5);
+            return {
+                kind, size,
+                x: rand(0, W),
+                y: startAnywhere ? rand(-H, H) : rand(-60, -20),
+                vy: kind === 'snowman' ? rand(35, 60) : kind === 'glyph' ? rand(30, 65) : rand(25, 55), // px/s
+                sway: rand(10, 30), swaySpeed: rand(0.4, 1.2), phase: rand(0, Math.PI * 2),
+                rot: rand(0, Math.PI * 2), vr: rand(-0.8, 0.8),
+                alpha: kind === 'dot' ? rand(0.45, 0.9) : rand(0.75, 1)
+            };
+        }
+
+        function resize() {
+            dpr = Math.min(window.devicePixelRatio || 1, 2);
+            W = window.innerWidth; H = window.innerHeight;
+            canvas.width = W * dpr; canvas.height = H * dpr;
+            ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+            const target = W < 640 ? 45 : 90;
+            while (flakes.length < target) flakes.push(makeFlake(true));
+            flakes.length = target;
+        }
+
+        function stop() {
+            active = false; running = false;
+            if (rafId) cancelAnimationFrame(rafId); rafId = 0;
+            ctx.clearRect(0, 0, W, H);
+            canvas.style.display = 'none';
+            window.removeEventListener('resize', resize);
+        }
+
+        function frame(ts) {
+            rafId = 0;
+            if (!running) return;
+            elapsed += Math.max(0, ts - last) / 1000;
+            const dt = Math.min(Math.max(0, ts - last) / 1000, 0.05); last = ts; t += dt;
+            if (elapsed >= SNOW_DURATION) { stop(); return; }
+            const fade = Math.min(1, (SNOW_DURATION - elapsed) / SNOW_FADE);
+            ctx.clearRect(0, 0, W, H);
+            ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+            for (let i = 0; i < flakes.length; i++) {
+                const f = flakes[i];
+                f.y += f.vy * dt;
+                f.rot += f.vr * dt;
+                const x = f.x + Math.sin(t * f.swaySpeed + f.phase) * f.sway;
+                if (f.y - f.size > H) { flakes[i] = makeFlake(false); continue; }
+                ctx.globalAlpha = f.alpha * fade;
+                if (f.kind === 'dot') {
+                    ctx.fillStyle = '#ffffff';
+                    ctx.beginPath(); ctx.arc(x, f.y, f.size, 0, Math.PI * 2); ctx.fill();
+                } else {
+                    ctx.save();
+                    ctx.translate(x, f.y);
+                    ctx.rotate(f.kind === 'snowman' ? Math.sin(t * f.swaySpeed + f.phase) * 0.25 : f.rot);
+                    ctx.font = f.size + 'px "Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji",sans-serif';
+                    ctx.fillStyle = '#ffffff';
+                    ctx.fillText(f.kind === 'snowman' ? '⛄' : '❄︎', 0, 0);
+                    ctx.restore();
+                }
+            }
+            ctx.globalAlpha = 1;
+            rafId = requestAnimationFrame(frame);
+        }
+
+        function start() {
+            if (!inSeason()) return;
+            if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+            if (active) return; // already snowing; let the current run finish
+            active = true; running = !document.hidden;
+            elapsed = 0; t = 0; flakes = [];
+            canvas.style.display = 'block';
+            window.addEventListener('resize', resize);
+            resize();
+            last = performance.now();
+            if (running) rafId = requestAnimationFrame(frame);
+        }
+
+        // Time only counts while the tab is visible.
+        document.addEventListener('visibilitychange', function () {
+            if (!active) return;
+            if (document.hidden) { running = false; }
+            else if (!running) { running = true; last = performance.now(); if (!rafId) rafId = requestAnimationFrame(frame); }
+        });
+
+        window.clTimesheetSnow = { start, stop };
+        // If the app already landed on the Timesheet view before this loaded, start now.
+        if (typeof currentView !== 'undefined' && currentView === 'timesheet') start();
+    })();
+    </script>
 </body>
 </html>
