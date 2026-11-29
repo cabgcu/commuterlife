@@ -9643,8 +9643,12 @@
                 const done = t.checklist.filter(c => c.done).length;
                 parts.push(`checklist: ${done}/${t.checklist.length} done`);
             }
-            const desc = stripHtml(t.description).slice(0, 320);
-            if (desc) parts.push(`details: ${desc}${stripHtml(t.description).length > 320 ? '…' : ''}`);
+            // Never send credential material to the AI provider: if the visible
+            // slice of a card's details looks credential-bearing, withhold it.
+            const descRaw = stripHtml(t.description).slice(0, 320);
+            const looksSecret = /passwor?d|passwd|passcode|\bpwd\b|user ?name|\blog[ -]?in\b|api[ -]?key|access[ -]?token|secret/i.test(descRaw);
+            const desc = looksSecret ? '[details withheld: contains credentials]' : descRaw;
+            if (desc) parts.push(`details: ${desc}${(!looksSecret && stripHtml(t.description).length > 320) ? '…' : ''}`);
             return parts.join(' | ');
         });
         lines.push('Cards:');
