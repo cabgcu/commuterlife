@@ -5183,13 +5183,13 @@
 </div>
 
 <script>
-    const SUPABASE_URL = 'https://csutspaxezmjbqynpprt.supabase.co';
+    const SUPABASE_URL = 'https://db.cabgcu.com/api/cl';
     const SUPABASE_KEY = 'sb_publishable_i76vLYFHz3RJXDsV_HwBzA_5db5M9bG';
     const SUPABASE_SCHEMA = 'commuter';
     // VAPID public key for Web Push — generate a key pair and put the public key here
     // Generate keys by running: npx web-push generate-vapid-keys
     // Store the private key as VAPID_PRIVATE_KEY secret in your Supabase Edge Function
-    const VAPID_PUBLIC_KEY = 'BDaUJm8FL1VFlYYBJgn4DhfBImYRDqkhDd_Uai4cfay8u_KTKFmthCD9_EmLfGWGRb3dYSNvGq95CN_f9cl7dcM';
+    const VAPID_PUBLIC_KEY = 'BFU1b0Os_2SA1w_ym3K-FKvnAYJz7o5cMDZF6btrdEOXXkCseDjD2fEXpElnSKfSk-q-cVhQZIUz9m2t-nhdGC0';
     let _supabase;
     const _realtimeClientId = Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2);
     // The app_state.version this client last confirmed as loaded/saved (see
@@ -10828,6 +10828,10 @@
             const reg = await navigator.serviceWorker.ready;
             // Check for existing subscription
             let sub = await reg.pushManager.getSubscription();
+            // VAPID key rotation: a subscription made with the old key can't receive
+            // pushes signed with the new one - resubscribe once per device.
+            if (sub && localStorage.getItem('cab_vapid_pub') !== VAPID_PUBLIC_KEY) { try { await sub.unsubscribe(); } catch(_) {} sub = null; }
+            localStorage.setItem('cab_vapid_pub', VAPID_PUBLIC_KEY);
             if (!sub) {
                 // Convert VAPID public key from base64url to Uint8Array
                 const urlBase64ToUint8Array = (base64String) => {
