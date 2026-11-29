@@ -20395,6 +20395,8 @@
         overflow: visible;
     }
     #commuterFab.commuter-fab.has-orb:hover { box-shadow: 0 12px 34px rgba(70, 90, 255, 0.48), 0 4px 18px rgba(200, 70, 230, 0.3) !important; }
+    #commuterAiPanel .commuter-ai-header-title .icon.has-orb { background: transparent !important; border-radius: 50%; font-size: 0; position: relative; overflow: visible; }
+    #commuterAiPanel .commuter-ai-header-title .icon .ai-orb-mini { position: absolute; inset: -5px; width: calc(100% + 10px); height: calc(100% + 10px); display: block; pointer-events: none; }
     #commuterFab .ai-orb-canvas {
         position: absolute; top: -12px; left: -12px;
         width: calc(100% + 24px); height: calc(100% + 24px);
@@ -20683,6 +20685,18 @@
     fab.classList.add('has-orb');
     fab.appendChild(canvas);
 
+    // Mirror the orb into the chat header icon (replaces the old emoji logo)
+    const headerIcon = document.querySelector('#commuterAiPanel .commuter-ai-header-title .icon');
+    let mini = null, miniCtx = null;
+    if (headerIcon) {
+        mini = document.createElement('canvas');
+        mini.className = 'ai-orb-mini';
+        mini.setAttribute('aria-hidden', 'true');
+        miniCtx = mini.getContext('2d');
+        if (miniCtx) { headerIcon.classList.add('has-orb'); headerIcon.appendChild(mini); }
+        else mini = null;
+    }
+
     // ---------------------------------------------------------------------
     // State: idle (closed) · listening (panel open) · thinking (awaiting
     // reply) · speaking (briefly after a reply arrives)
@@ -20808,6 +20822,17 @@
         gl.uniform2f(U.uRipplePos, orb.ripplePos.x, orb.ripplePos.y);
         gl.uniform1f(U.uBaseRadius, baseRadius * 0.97);
         gl.drawArrays(gl.TRIANGLES, 0, 6);
+
+        if (mini && panel && panel.classList.contains('open')) {
+            const mw = Math.max(1, Math.round(mini.clientWidth * Math.min(window.devicePixelRatio || 1, 2)));
+            if (mini.width !== mw) { mini.width = mw; mini.height = mw; }
+            // Crop the orb plus a little halo from the button canvas
+            const scale = canvas.width / (canvas.clientWidth || 1);
+            const src = (fab.offsetWidth + 10) * scale;
+            const sx = (canvas.width - src) / 2, sy = (canvas.height - src) / 2;
+            miniCtx.clearRect(0, 0, mw, mw);
+            miniCtx.drawImage(canvas, sx, sy, src, src, 0, 0, mw, mw);
+        }
     }
 
     canvas.addEventListener('webglcontextlost', (e) => {
