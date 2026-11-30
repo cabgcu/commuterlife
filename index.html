@@ -5345,7 +5345,8 @@
     // Script proxy straight into a Drive resumable-upload session. Files over
     // UPLOAD_CHUNK go this way; smaller ones keep the classic base64 path.
     // Ported from the CAB Marketing page (cabgcu/marketing).
-    const UPLOAD_CHUNK = 8 * 1024 * 1024;
+    const UPLOAD_CHUNK = 8 * 1024 * 1024;   // switch-over threshold: files bigger than this take the chunked path
+    const CHUNK_SIZE = 32 * 1024 * 1024;      // chunk size for the resumable relay (Chris, Nov 30 2026)
 
     function readSliceAsBase64(blob) {
         return new Promise((resolve, reject) => {
@@ -5371,7 +5372,7 @@
         const total = file.size;
         let offset = 0, result = null;
         while (offset < total) {
-            const end = Math.min(offset + UPLOAD_CHUNK, total);
+            const end = Math.min(offset + CHUNK_SIZE, total);
             const b64 = await readSliceAsBase64(file.slice(offset, end));
             const range = 'bytes ' + offset + '-' + (end - 1) + '/' + total;
             let resp = null;
