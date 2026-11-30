@@ -18921,12 +18921,39 @@
         return totals;
     }
 
+    // Active members per week, same definition as the break-week email rule:
+    // roster members (not 'admin') who logged any hours that week.
+    function _tsWeekActivity() {
+        const roster = new Set(((appData.settings && appData.settings.users) || [])
+            .filter(u => u.email && u.email !== 'admin').map(u => u.email));
+        const members = {};
+        (appData.timesheets || []).forEach(t => {
+            if (!roster.has(t.userEmail)) return;
+            if (_tsCalcTotal(t.entries || []) <= 0) return;
+            (members[t.weekStart] = members[t.weekStart] || new Set()).add(t.userEmail);
+        });
+        const counts = {};
+        Object.keys(members).forEach(w => { counts[w] = members[w].size; });
+        return counts;
+    }
+
     // Counts back from this week. The current week only counts once it's met, so an
-    // in-progress week never breaks the streak.
+    // in-progress week never breaks the streak. Weeks when fewer than the break-week
+    // threshold of members logged any hours (breaks, quiet weeks) don't count for or
+    // against the streak: they're skipped, so a break week never breaks a streak.
+    // Same rule as the CAB Timesheet app.
     function _tsWeekStreak(totals, goal, currentWeekIso) {
+        const activity = _tsWeekActivity();
+        const threshold = (_tsEmailSettings().breakThreshold ?? 7);
+        const quiet = w => (activity[w] || 0) < threshold;
         const met = w => (totals[w] || 0) + 1e-9 >= (goal > 0 ? goal : 0.01);
         let streak = met(currentWeekIso) ? 1 : 0;
-        for (let w = _tsShiftWeekIso(currentWeekIso, -1); met(w); w = _tsShiftWeekIso(w, -1)) streak++;
+        let guard = 0;
+        for (let w = _tsShiftWeekIso(currentWeekIso, -1); guard++ < 520; w = _tsShiftWeekIso(w, -1)) {
+            if (quiet(w)) continue;
+            if (!met(w)) break;
+            streak++;
+        }
         return streak;
     }
 
