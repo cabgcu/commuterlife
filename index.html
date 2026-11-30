@@ -5341,6 +5341,56 @@
         await uploadFilesToDrive(files);
     }
 
+    // --- Big-file uploads (v2, Nov 29 2026): chunked relay through the Apps
+    // Script proxy straight into a Drive resumable-upload session. Files over
+    // UPLOAD_CHUNK go this way; smaller ones keep the classic base64 path.
+    // Ported from the CAB Marketing page (cabgcu/marketing).
+    const UPLOAD_CHUNK = 8 * 1024 * 1024;
+
+    function readSliceAsBase64(blob) {
+        return new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = e => resolve(e.target.result.split(',')[1]);
+            reader.onerror = () => reject(reader.error);
+            reader.readAsDataURL(blob);
+        });
+    }
+
+    async function gasUploadPost(obj) {
+        const r = await fetch(GAS_UPLOAD_URL, {
+            method: 'POST',
+            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+            body: JSON.stringify(obj)
+        });
+        return r.json();
+    }
+
+    async function uploadBigFileToDrive(file, onProgress) {
+        const s = await gasUploadPost({ action: 'start_upload', filename: file.name, mimeType: file.type || 'application/octet-stream', size: file.size });
+        if (!s.success) throw new Error(s.error || 'Could not start upload');
+        const total = file.size;
+        let offset = 0, result = null;
+        while (offset < total) {
+            const end = Math.min(offset + UPLOAD_CHUNK, total);
+            const b64 = await readSliceAsBase64(file.slice(offset, end));
+            const range = 'bytes ' + offset + '-' + (end - 1) + '/' + total;
+            let resp = null;
+            for (let attempt = 1; attempt <= 3; attempt++) {
+                try {
+                    resp = await gasUploadPost({ action: 'relay_chunk', sessionUri: s.sessionUri, rangeHeader: range, base64: b64 });
+                    if (resp && resp.success) break;
+                } catch (e) { resp = null; }
+                if (attempt < 3 && (!resp || !resp.success)) await new Promise(r => setTimeout(r, 1500 * attempt));
+            }
+            if (!resp || !resp.success) throw new Error((resp && resp.error) || 'Chunk upload failed');
+            offset = end;
+            if (onProgress) onProgress(Math.round(offset / total * 100));
+            if (resp.done) result = resp;
+        }
+        if (!result) throw new Error('Upload did not complete');
+        return result;
+    }
+
     // Uploads one or many files to Google Drive and attaches them to the card
     // that was open when the upload started (even if the user switches cards
     // before it finishes). Runs a few uploads at a time.
@@ -5354,13 +5404,19 @@
 
         const uploadOne = async (file) => {
             try {
-                const base64Data = await readFileAsBase64(file);
-                const response = await fetch(GAS_UPLOAD_URL, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-                    body: JSON.stringify({ filename: file.name, mimeType: file.type, base64: base64Data })
-                });
-                const result = await response.json();
+                let result;
+                if (file.size > UPLOAD_CHUNK) {
+                    showToast(`Uploading ${file.name} (0%)...`);
+                    result = await uploadBigFileToDrive(file, pct => showToast(`Uploading ${file.name} (${pct}%)...`));
+                } else {
+                    const base64Data = await readFileAsBase64(file);
+                    const response = await fetch(GAS_UPLOAD_URL, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+                        body: JSON.stringify({ filename: file.name, mimeType: file.type, base64: base64Data })
+                    });
+                    result = await response.json();
+                }
                 if (!result.success) throw new Error(result.error || 'Upload failed');
                 if (!task.attachments) task.attachments = [];
                 task.attachments.push({
