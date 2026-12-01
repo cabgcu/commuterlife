@@ -4058,6 +4058,12 @@
         <button class="btn-outline" style="width:100%; border: none;" onclick="goBackFromForgot()">Back to Login</button>
     </div>
 
+    <!-- CHECKING RESET LINK PANEL (shown while ?reset=TOKEN is being verified) -->
+    <div class="login-box frosted" id="login-overlay-checking" style="display: none;">
+        <h1 style="margin-top:0; font-weight: 600; color: #ffffff;">Checking your link...</h1>
+        <p style="color:var(--text-muted); margin-bottom: 0;">One moment while we verify your reset link.</p>
+    </div>
+
     <!-- RESET PASSWORD PANEL (shown when ?reset=TOKEN is in URL) -->
     <div class="login-box frosted" id="login-overlay-reset" style="display: none;">
         <h1 style="margin-top:0; font-weight: 600; background: var(--gradient-accent); -webkit-background-clip: text; -webkit-text-fill-color: transparent;">New Password</h1>
@@ -6209,12 +6215,33 @@
     }
 
     let _pendingResetToken = null;
+    let _resetEarly = false;
+
+    function _resetCheckUi(on) {
+        const chk = document.getElementById('login-overlay-checking');
+        const main = document.getElementById('login-overlay-email');
+        if (chk) chk.style.display = on ? 'block' : 'none';
+        if (main) main.style.display = on ? 'none' : '';
+    }
+
+    // Handle ?reset=TOKEN as soon as the DOM is ready (not after window.onload,
+    // which waits for every image and can leave the plain login screen up for seconds).
+    document.addEventListener('DOMContentLoaded', () => {
+        const p = new URLSearchParams(window.location.search);
+        const t = p.get('reset');
+        if (t && !p.get('avail') && !p.get('bin') && !p.get('card')) {
+            _resetEarly = true;
+            handleResetToken(t);
+        }
+    });
 
     async function handleResetToken(token) {
+        _resetCheckUi(true);
         let res;
         try { res = await authApi({ action: 'reset-check', token }); }
-        catch (err) { showToast("Network error. Please try again."); return; }
-        if (!res.valid) { showToast("Reset link is invalid or has already been used."); return; }
+        catch (err) { _resetCheckUi(false); showToast("Network error. Please try again."); return; }
+        if (!res.valid) { _resetCheckUi(false); showToast("Reset link is invalid or has already been used."); return; }
+        _resetCheckUi(false);
 
         _pendingResetToken = token;
         document.getElementById('login-overlay-email').style.display = 'none';
@@ -14445,9 +14472,9 @@
         }
 
         // Check for password reset token in URL (?reset=TOKEN)
-        const resetToken = shareParams.get('reset');
+        const resetToken = shareParams.get('reset') || (_resetEarly ? '1' : null);
         if (resetToken) {
-            handleResetToken(resetToken);
+            if (!_resetEarly) handleResetToken(resetToken);
             return;  // stop init here so a saved session's auto-login can't override the reset panel
         }
 
