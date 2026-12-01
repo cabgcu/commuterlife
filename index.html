@@ -6162,7 +6162,9 @@
     }
 
     function showForgotPassword() {
-        const email = pendingLoginEmail || document.getElementById('loginEmail')?.value?.trim() || '';
+        // Prefill only from an email typed and submitted this page load, never
+        // from the login box (tryAutoLogin fills it from the saved session).
+        const email = pendingLoginEmail || '';
         document.getElementById('login-overlay-email').style.display = 'none';
         document.getElementById('login-overlay-forgot').style.display = 'block';
         if (email) document.getElementById('forgotEmail').value = email;
@@ -14254,7 +14256,9 @@
         if (!isDatabaseLoaded) return;
         const s = getSession();
         if (!s) return;
-        pendingLoginEmail = s.email;
+        // NOTE: do NOT set pendingLoginEmail from a restored session here -
+        // on a shared device that prefills the forgot-password form with the
+        // previous user's email, and one tap then mails the reset to them.
         document.getElementById('loginEmail').value = s.email === 'admin' ? '' : s.email;
         isAuthenticated = true;
         currentUserRole = s.role;
@@ -14444,6 +14448,7 @@
         const resetToken = shareParams.get('reset');
         if (resetToken) {
             handleResetToken(resetToken);
+            return;  // stop init here so a saved session's auto-login can't override the reset panel
         }
 
         // The blob is server-gated now: only load it (and start sync) once the
