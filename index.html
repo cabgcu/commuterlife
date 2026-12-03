@@ -10938,8 +10938,7 @@
             let sub = await reg.pushManager.getSubscription();
             // VAPID key rotation: a subscription made with the old key can't receive
             // pushes signed with the new one - resubscribe once per device.
-            if (sub && localStorage.getItem('cab_vapid_pub') !== VAPID_PUBLIC_KEY) { try { await sub.unsubscribe(); } catch(_) {} sub = null; }
-            localStorage.setItem('cab_vapid_pub', VAPID_PUBLIC_KEY);
+            if (sub && localStorage.getItem('cab_vapid_pub') !== VAPID_PUBLIC_KEY) { try { await sub.unsubscribe(); } catch(_) {} sub = await reg.pushManager.getSubscription(); if (sub) return; }
             if (!sub) {
                 // Convert VAPID public key from base64url to Uint8Array
                 const urlBase64ToUint8Array = (base64String) => {
@@ -10971,6 +10970,7 @@
                 appData.pushSubscriptions[currentUserName] = [subJson];
             }
             await saveData();
+            localStorage.setItem('cab_vapid_pub', VAPID_PUBLIC_KEY);
             console.log('Push subscription stored for', currentUserName);
         } catch (err) {
             console.warn('Push subscription failed:', err);
